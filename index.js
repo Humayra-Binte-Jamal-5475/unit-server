@@ -15,12 +15,60 @@ const client = new MongoClient(uri, {
     deprecationErrors: true,
   }
 });
+async function run() {
+  try {
 
+    const admin = require("firebase-admin");
+
+    const serviceAccount = require("./firebase-admins.json");
+
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount)
+    });
+    // GET /api/apartments
+
+
+    // POST /api/agreements
+    app.post("/agreements", async (req, res) => {
+      try {
+        const user = await verifyToken(req);
+        if (!user) return res.status(401).json({ message: "Unauthorized" });
+
+        const { aptId } = req.body;
+        if (!aptId) return res.status(400).json({ message: "aptId required" });
+
+        // one agreement per user OR per apartment
+        const duplicate = await agreementsCol.findOne({
+          $or: [{ userId: user.uid }, { aptId: Number(aptId) }],
+        });
+        if (duplicate)
+          return res.status(400).json({ message: "Already applied" });
+
+        await agreementsCol.insertOne({
+          userId: user.uid,
+          name: user.name || user.displayName || "Anonymous",
+          email: user.email,
+          aptId: Number(aptId),
+          status: "pending",
+          createdAt: new Date(),
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Server error" });
+      }
+    });
+  } finally {
+    // Ensures that the client will close when you finish/error
+    // await client.close();
+  }
+}
+run().catch(console.dir);
 
 app.get('/', (req, res) => {
-  res.send('Food Loop Loading!')
+  res.send('Unité App Loading!')
 });
 
 app.listen(port, () => {
-  console.log(`FoodLoop app listening on port ${port}`)
+  console.log(`Unité app listening on port ${port}`)
 })
