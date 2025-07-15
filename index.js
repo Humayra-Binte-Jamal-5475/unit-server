@@ -86,7 +86,15 @@ async function run() {
     }
   });
 
-  // ... keep rest of your code ...
+  // Example route for GET /announcements
+  app.get("/announcements", async (req, res) => {
+    try {
+      const data = await db.collection("Announcements").find().sort({ date: -1 }).toArray();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ message: "Failed to fetch announcements" });
+    }
+  });
 
 
   /* ---------- Health check ---------- */
