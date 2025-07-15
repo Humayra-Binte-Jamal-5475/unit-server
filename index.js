@@ -1,27 +1,79 @@
-// server.js  —  Express + MongoDB  (UnitAppDB, no pagination)
 require("dotenv").config();
 
 const express = require("express");
-const cors = require("cors");
+const cors    = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+const admin   = require("firebase-admin");            // 🔹 ADDED
 
-const app = express();
+const app  = express();
 const port = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
 
 // MongoDB connection
-const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.6xltt5x.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
+const uri    = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.6xltt5x.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
 const client = new MongoClient(uri, {
   serverApi: { version: ServerApiVersion.v1, strict: true, deprecationErrors: true },
 });
 
 async function run() {
   await client.connect();
-  const db = client.db("UnitAppDB");
-  const apartmentsCol = db.collection("Apartments");
-  const agreementsCol = db.collection("Agreements");
+  const db             = client.db("UnitAppDB");
+  const apartmentsCol  = db.collection("Apartments");
+  const agreementsCol  = db.collection("Agreements");
+  const usersCol       = db.collection("Users");      // 🔹 ADDED
+
+  /* ---------- Firebase Admin init ---------- */      // 🔹 ADDED
+  admin.initializeApp({
+    credential: admin.credential.cert(require("./firebase-admins.json")),
+  });
+
+  /* ---------- Verify token helper ---------- */      // 🔹 ADDED
+  async function verifyToken(req, res, next) {
+    const token = req.headers.authorization?.split(" ")[1];
+    if (!token) return res.status(401).json({ message: "Unauthorized" });
+    try {
+      const decoded  = await admin.auth().verifyIdToken(token);
+      const userDoc  = await usersCol.findOne({ _id: decoded.uid });
+      req.user = userDoc;          // user.role available
+      next();
+    } catch {
+      res.status(401).json({ message: "Unauthorized" });
+    }
+  }
+
+  /* ---------- POST /auth/login (upsert user) ---------- */ // 🔹 ADDED
+  app.post("/auth/login", async (req, res) => {
+    try {
+      const { token } = req.body;          // ID token from client
+      if (!token) return res.status(400).json({ message: "token required" });
+
+      const decoded = await admin.auth().verifyIdToken(token);
+      const { uid, name, email, picture } = decoded;
+
+      const { value: user } = await usersCol.findOneAndUpdate(
+        { _id: uid },
+        {
+          $setOnInsert: {
+            _id: uid,
+            name,
+            email,
+            photoURL: picture,
+            role: "user",          // default role
+            createdAt: new Date(),
+          },
+          $set: { lastLogin: new Date() },
+        },
+        { upsert: true, returnDocument: "after" }
+      );
+
+      res.json(user);               // sends { _id, name, email, role, ... }
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ message: "login error" });
+    }
+  });
 
   /* ---------- GET /apartments (rent filter only) ---------- */
   // Example: /apartments?min=1200&max=2000
