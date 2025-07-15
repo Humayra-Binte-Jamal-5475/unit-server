@@ -2,26 +2,26 @@
 require("dotenv").config();
 
 const express = require("express");
-const cors    = require("cors");
+const cors = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
-const app  = express();
+const app = express();
 const port = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
 
 // MongoDB connection
-const uri    = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.6xltt5x.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
+const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.6xltt5x.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
 const client = new MongoClient(uri, {
   serverApi: { version: ServerApiVersion.v1, strict: true, deprecationErrors: true },
 });
 
 async function run() {
   await client.connect();
-  const db             = client.db("UnitAppDB");
-  const apartmentsCol  = db.collection("Apartments");
-  const agreementsCol  = db.collection("Agreements");
+  const db = client.db("UnitAppDB");
+  const apartmentsCol = db.collection("Apartments");
+  const agreementsCol = db.collection("Agreements");
 
   /* ---------- GET /apartments (rent filter only) ---------- */
   // Example: /apartments?min=1200&max=2000
@@ -44,27 +44,50 @@ async function run() {
 
   /* ---------- POST /agreements ---------- */
   // Body: { aptId, userName, userEmail }
+  // ... keep existing code above ...
+
   app.post("/agreements", async (req, res) => {
     try {
       const { aptId, userName, userEmail } = req.body;
+
       if (!aptId || !userName || !userEmail) {
         return res.status(400).json({ message: "aptId, userName, userEmail required" });
       }
 
+      // Check if user already applied for this apartment
+      const existing = await agreementsCol.findOne({ aptId: new ObjectId(aptId), userEmail });
+      if (existing) {
+        return res.status(400).json({ message: "You have already applied for this apartment." });
+      }
+
+      // Get apartment details
+      const apartment = await apartmentsCol.findOne({ _id: new ObjectId(aptId) });
+      if (!apartment) {
+        return res.status(404).json({ message: "Apartment not found" });
+      }
+
+      // Insert agreement with full details
       await agreementsCol.insertOne({
-        aptId:   new ObjectId(aptId),
+        aptId: new ObjectId(aptId),
         userName,
         userEmail,
-        status:  "pending",
+        floor: apartment.floor,
+        block: apartment.block,
+        apartmentNo: apartment.apartmentNo,
+        rent: apartment.rent,
+        status: "pending",
         created: new Date(),
       });
 
-      res.json({ ok: true });
+      res.json({ ok: true, message: "Agreement request submitted (pending)" });
     } catch (err) {
       console.error(err);
       res.status(500).json({ message: "Server error" });
     }
   });
+
+  // ... keep rest of your code ...
+
 
   /* ---------- Health check ---------- */
   app.get("/", (_req, res) => res.send("Unité API running"));
