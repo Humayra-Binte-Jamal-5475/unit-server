@@ -135,10 +135,30 @@ async function run() {
 
     app.patch("/agreements/:id", verifyToken, async (req, res) => {
       const { id } = req.params;
-      const { status } = req.body;
-      await agreementsCol.updateOne({ _id: new ObjectId(id) }, { $set: { status } });
+      const { status, promote } = req.body;
+
+      // Update agreement status to 'checked'
+      const result = await agreementsCol.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { status } }
+      );
+
+      // If promote is true, update user role to 'member'
+      if (promote) {
+        // Get the agreement first to find the user email
+        const agreement = await agreementsCol.findOne({ _id: new ObjectId(id) });
+
+        if (agreement && agreement.userEmail) {
+          await usersCol.updateOne(
+            { email: agreement.userEmail },
+            { $set: { role: "member" } }
+          );
+        }
+      }
+
       res.json({ message: "Agreement updated" });
     });
+
 
     // ✅ Coupons
     app.get("/coupons", verifyToken, async (_req, res) => {
