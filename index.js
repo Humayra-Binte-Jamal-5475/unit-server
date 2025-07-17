@@ -15,7 +15,6 @@ const port = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-// MongoDB setup
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.6xltt5x.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
 const client = new MongoClient(uri, {
   serverApi: {
@@ -25,17 +24,17 @@ const client = new MongoClient(uri, {
   },
 });
 
-// Verify Firebase token middleware
 const verifyToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith("Bearer ")) return res.status(401).json({ message: "Unauthorized" });
-
+  if (!authHeader?.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
   const token = authHeader.split(" ")[1];
   try {
     const decoded = await admin.auth().verifyIdToken(token);
-    req.user = decoded;
+    req.user = { uid: decoded.uid, email: decoded.email };
     next();
-  } catch {
+  } catch (err) {
     return res.status(401).json({ message: "Invalid token" });
   }
 };
@@ -51,16 +50,14 @@ async function run() {
     const agreementsCol = db.collection("Agreements");
     const announcementsCol = db.collection("Announcements");
     const couponsCol = db.collection("Coupons");
+    const paymentsCol = db.collection("Payments");
 
-    // Login & Create/Update User
+    // ✅ Auth/Login
     app.post("/auth/login", async (req, res) => {
       try {
         const { token } = req.body;
-        if (!token) return res.status(400).json({ message: "Token required" });
-
         const decoded = await admin.auth().verifyIdToken(token);
         const { uid, email, name = "", picture = "" } = decoded;
-
         const role = email === "admin@gmail.com" ? "admin" : "user";
 
         await usersCol.updateOne(
@@ -73,51 +70,34 @@ async function run() {
         );
 
         const user = await usersCol.findOne({ _id: uid });
-        return res.json({ _id: user._id, email: user.email, role: user.role });
+        res.json({ _id: user._id, email: user.email, role: user.role });
       } catch (err) {
-        console.error("❌ Login error:", err);
-        return res.status(500).json({ message: "Login failed", error: err.message });
+        res.status(500).json({ message: "Login failed", error: err.message });
       }
     });
 
     // ========== Admin Routes ==========
-    // ✅ Admin Profile
     app.get("/admin/profile", verifyToken, async (req, res) => {
       const user = await usersCol.findOne({ _id: req.user.uid });
       if (!user || user.role !== "admin") return res.status(403).json({ message: "Forbidden" });
       res.json(user);
     });
 
-    // ✅ Manage Members
     app.get("/admin/members", verifyToken, async (req, res) => {
-      const user = await usersCol.findOne({ _id: req.user.uid });
-      if (user.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+      const admin = await usersCol.findOne({ _id: req.user.uid });
+      if (!admin || admin.role !== "admin") return res.status(403).json({ message: "Forbidden" });
 
-      const members = await usersCol.find({ role: { $ne: "admin" } }).toArray();
+      const members = await usersCol.find({ role: "member" }).toArray();
       res.json(members);
     });
 
     app.patch("/admin/members/:id", verifyToken, async (req, res) => {
+      const admin = await usersCol.findOne({ _id: req.user.uid });
+      if (!admin || admin.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+
       const { id } = req.params;
-      const update = req.body;
-      await usersCol.updateOne({ _id: id }, { $set: update });
-      res.json({ message: "Member updated" });
-    });
-
-    // ✅ Announcements
-    app.post("/announcements", verifyToken, async (req, res) => {
-      const user = await usersCol.findOne({ _id: req.user.uid });
-      if (user.role !== "admin") return res.status(403).json({ message: "Forbidden" });
-
-      const { title, content } = req.body;
-      await announcementsCol.insertOne({
-        title,
-        content,
-        createdAt: new Date(),
-        author: user.email,
-      });
-
-      res.json({ message: "Announcement created" });
+      await usersCol.updateOne({ _id: id }, { $set: { role: "user" } });
+      res.json({ message: "Member demoted to user" });
     });
 
     app.get("/announcements", async (_req, res) => {
@@ -125,7 +105,22 @@ async function run() {
       res.json(announcements);
     });
 
-    // ✅ Agreement Requests
+    app.post("/announcements", verifyToken, async (req, res) => {
+      const admin = await usersCol.findOne({ _id: req.user.uid });
+      if (!admin || admin.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+
+      const { title, content } = req.body;
+      if (!title || !content) return res.status(400).json({ message: "Title and content required" });
+
+      await announcementsCol.insertOne({
+        title,
+        content,
+        createdAt: new Date(),
+        author: admin.email,
+      });
+      res.json({ message: "Announcement created" });
+    });
+
     app.get("/agreements", verifyToken, async (req, res) => {
       const { status } = req.query;
       const query = status ? { status } : {};
@@ -137,17 +132,10 @@ async function run() {
       const { id } = req.params;
       const { status, promote } = req.body;
 
-      // Update agreement status to 'checked'
-      const result = await agreementsCol.updateOne(
-        { _id: new ObjectId(id) },
-        { $set: { status } }
-      );
+      await agreementsCol.updateOne({ _id: new ObjectId(id) }, { $set: { status } });
 
-      // If promote is true, update user role to 'member'
       if (promote) {
-        // Get the agreement first to find the user email
         const agreement = await agreementsCol.findOne({ _id: new ObjectId(id) });
-
         if (agreement && agreement.userEmail) {
           await usersCol.updateOne(
             { email: agreement.userEmail },
@@ -159,65 +147,116 @@ async function run() {
       res.json({ message: "Agreement updated" });
     });
 
-
-    // ✅ Coupons
-    app.get("/coupons", verifyToken, async (_req, res) => {
-      const coupons = await couponsCol.find().toArray();
+    app.get("/coupons", async (_req, res) => {
+      const coupons = await couponsCol.find().sort({ createdAt: -1 }).toArray();
       res.json(coupons);
     });
 
     app.post("/coupons", verifyToken, async (req, res) => {
-      const { code, discount } = req.body;
-      await couponsCol.insertOne({ code, discount, createdAt: new Date() });
-      res.json({ message: "Coupon added" });
+      const user = await usersCol.findOne({ _id: req.user.uid });
+      if (user.role !== "admin") return res.status(403).json({ message: "Forbidden" });
+
+      const { code, discount, description } = req.body;
+      await couponsCol.insertOne({ code, discount, description, createdAt: new Date() });
+      res.json({ message: "Coupon created" });
     });
 
-    app.delete("/coupons/:id", verifyToken, async (req, res) => {
-      const { id } = req.params;
-      await couponsCol.deleteOne({ _id: new ObjectId(id) });
-      res.json({ message: "Coupon deleted" });
-    });
-
-    // ✅ GET apartments
     app.get("/apartments", async (req, res) => {
-      try {
-        const { min = 0, max = 1e9 } = req.query;
-        const apartments = await apartmentsCol
-          .find({ rent: { $gte: Number(min), $lte: Number(max) } })
-          .sort({ _id: 1 })
-          .toArray();
-        res.json(apartments);
-      } catch (err) {
-        res.status(500).json({ message: "Server error" });
-      }
+      const { min = 0, max = 1e9 } = req.query;
+      const apartments = await apartmentsCol
+        .find({ rent: { $gte: Number(min), $lte: Number(max) } })
+        .sort({ _id: 1 })
+        .toArray();
+      res.json(apartments);
     });
 
-    // ✅ POST agreement request
     app.post("/agreements", async (req, res) => {
-      try {
-        const { aptId, userName, userEmail } = req.body;
-        const apartment = await apartmentsCol.findOne({ _id: new ObjectId(aptId) });
-        if (!apartment) return res.status(404).json({ message: "Apartment not found" });
+      const { aptId, userName, userEmail } = req.body;
+      const apartment = await apartmentsCol.findOne({ _id: new ObjectId(aptId) });
+      if (!apartment) return res.status(404).json({ message: "Apartment not found" });
 
-        const existing = await agreementsCol.findOne({ aptId: apartment._id, userEmail });
-        if (existing) return res.status(400).json({ message: "Already applied" });
+      const existing = await agreementsCol.findOne({ aptId: apartment._id, userEmail });
+      if (existing) return res.status(400).json({ message: "Already applied" });
 
-        await agreementsCol.insertOne({
-          aptId: apartment._id,
-          userName,
-          userEmail,
-          floor: apartment.floor,
-          block: apartment.block,
-          apartmentNo: apartment.apartmentNo,
-          rent: apartment.rent,
-          status: "pending",
-          createdAt: new Date(),
-        });
+      await agreementsCol.insertOne({
+        aptId: apartment._id,
+        userName,
+        userEmail,
+        floor: apartment.floor,
+        block: apartment.block,
+        apartmentNo: apartment.apartmentNo,
+        rent: apartment.rent,
+        status: "pending",
+        createdAt: new Date(),
+      });
 
-        res.json({ ok: true });
-      } catch (err) {
-        res.status(500).json({ message: "Server error" });
-      }
+      res.json({ ok: true });
+    });
+
+    // ========== ✅ Member Routes ==========
+
+    // 🟢 My Profile (with agreement + apartment)
+    app.get("/member/profile", verifyToken, async (req, res) => {
+      const user = await usersCol.findOne({ _id: req.user.uid });
+      const agreement = await agreementsCol.findOne({ userEmail: user.email, status: "approved" });
+
+      if (!agreement) return res.status(404).json({ message: "No approved agreement found" });
+
+      res.json({
+        name: user.name,
+        photoURL: user.photoURL,
+        email: user.email,
+        agreementDate: agreement.createdAt,
+        floor: agreement.floor,
+        block: agreement.block,
+        apartmentNo: agreement.apartmentNo,
+        rent: agreement.rent,
+      });
+    });
+
+    // 🟢 Make Payment
+    app.post("/member/payments", verifyToken, async (req, res) => {
+      const { month, rent, couponCode, discountApplied } = req.body;
+
+      if (!month || !rent) return res.status(400).json({ message: "Month and rent required" });
+
+      await paymentsCol.insertOne({
+        userId: req.user.uid,
+        userEmail: req.user.email,
+        month,
+        rent,
+        couponCode: couponCode || null,
+        discountApplied: discountApplied || 0,
+        paidAt: new Date(),
+      });
+
+      res.json({ message: "Payment recorded" });
+    });
+
+    // 🟢 Get Payment History
+    app.get("/member/payments", verifyToken, async (req, res) => {
+      const payments = await paymentsCol
+        .find({ userId: req.user.uid })
+        .sort({ paidAt: -1 })
+        .toArray();
+      res.json(payments);
+    });
+
+    // 🟢 Apply Coupon
+    app.post("/member/apply-coupon", async (req, res) => {
+      const { code, originalRent } = req.body;
+      const coupon = await couponsCol.findOne({ code });
+
+      if (!coupon) return res.status(404).json({ message: "Invalid coupon" });
+
+      const discountAmount = (Number(coupon.discount) / 100) * Number(originalRent);
+      const newRent = Number(originalRent) - discountAmount;
+
+      res.json({
+        valid: true,
+        discount: coupon.discount,
+        finalRent: newRent,
+      });
     });
 
     // ✅ Health check
@@ -229,15 +268,14 @@ async function run() {
 
 run().catch(console.error);
 
-// 🔌 Start server
 app.listen(port, () => {
   console.log(`🚀 Unité app running on port ${port}`);
 });
 
-// Graceful shutdown
 process.on("SIGINT", async () => {
   await client.close();
   console.log("🛑 MongoDB disconnected");
   process.exit(0);
 });
+
 
